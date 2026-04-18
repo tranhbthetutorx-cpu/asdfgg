@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TutorX Map - Hệ thống định vị Gia sư</title>
+
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css"/>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.Default.css"/>
+    <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.0/papaparse.min.js"></script>
+
+    <style>
+        :root { --blue:#002d5e; --gold:#c5a059; --bg:#f0f2f5; }
+        body { margin:0; display: flex; height:100vh; font-family:'Segoe UI', sans-serif; overflow: hidden; background: var(--bg); }
+
+        /* Sidebar: Danh sách ứng viên */
+        .sidebar { width: 380px; display: flex; flex-direction: column; background: white; border-right: 1px solid #ddd; z-index: 1000; box-shadow: 4px 0 15px rgba(0,0,0,0.1); }
+        .header { padding: 25px 20px; background: white; border-bottom: 3px solid var(--blue); }
+        .header h1 { margin: 0 0 15px 0; color: var(--blue); font-size: 24px; font-weight: 800; letter-spacing: -0.5px; }
+        
+        .search-area { display: flex; flex-direction: column; gap: 10px; }
+        input, select { 
+            padding: 12px 15px; border: 1.5px solid #e0e0e0; border-radius: 10px; 
+            outline: none; font-size: 14px; transition: 0.3s;
+        }
+        input:focus, select:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(0,45,94,0.1); }
+
+        /* Danh sách Card */
+        #candidate-list { flex: 1; overflow-y: auto; padding: 10px; }
+        .tutor-card { 
+            background: white; padding: 18px; margin-bottom: 12px; border-radius: 12px; 
+            cursor: pointer; border: 1px solid #eee; transition: all 0.3s ease;
+            position: relative;
+        }
+        .tutor-card:hover { border-color: var(--gold); transform: translateY(-3px); box-shadow: 0 6px 12px rgba(0,0,0,0.08); }
+        .tutor-card h3 { margin: 0 0 8px 0; color: var(--blue); font-size: 17px; }
+        .tutor-card p { margin: 4px 0; font-size: 13.5px; color: #555; line-height: 1.4; }
+        .subject-tag { 
+            display: inline-block; margin-top: 8px; background: #fff4e5; color: #b45309; 
+            padding: 3px 10px; border-radius: 6px; font-size: 11.5px; font-weight: 700; 
+        }
+
+        /* Map Area */
+        #map { flex: 1; height: 100%; }
+
+        /* Custom Popup */
+        .leaflet-popup-content-wrapper { border-radius: 12px; padding: 5px; }
+        .popup-info h4 { margin: 0; color: var(--blue); }
+
+        @media (max-width: 768px) {
+            body { flex-direction: column; }
+            .sidebar { width: 100%; height: 45%; }
+        }
+    </style>
+</head>
+<body>
+
+<div class="sidebar">
+    <div class="header">
+        <h1>THE TUTORX MAP</h1>
+        <div class="search-area">
+            <input type="text" id="searchInput" placeholder="Tìm tên gia sư hoặc địa chỉ..." oninput="updateUI()">
+            <select id="subjectFilter" onchange="updateUI()">
+                <option value="all">Tất cả môn học</option>
+                <option value="Toán">Toán Học</option>
+                <option value="Tiếng Anh">Tiếng Anh</option>
+                <option value="Lý">Vật Lý</option>
+                <option value="Hóa">Hóa Học</option>
+                <option value="Văn">Ngữ Văn</option>
+            </select>
+        </div>
+    </div>
+    <div id="candidate-list">
+        <p style="text-align:center; color:#999; margin-top:20px;">Đang đồng bộ dữ liệu từ Sheets...</p>
+    </div>
+</div>
+
+<div id="map"></div>
+
+<script>
+// 1. KHỞI TẠO BẢN ĐỒ
+const map = L.map('map', { zoomControl: false }).setView([10.77, 106.7], 12);
+L.control.zoom({ position: 'bottomright' }).addTo(map);
+
+// Sử dụng bản đồ nền Voyager sáng sủa, chuyên nghiệp
+L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; CartoDB'
+}).addTo(map);
+
+// Icon Marker màu đỏ biểu tượng
+const customIcon = L.icon({
+    iconUrl:'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png',
+    shadowUrl:'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+    iconSize:[25, 41], iconAnchor:[12, 41], popupAnchor:[1, -34], shadowSize: [41, 41]
+});
+
+// Marker Cluster Group (Gộp các điểm gần nhau)
+const cluster = L.markerClusterGroup({
+    polygonOptions: { fillColor: '#002d5e', color: '#002d5e', weight: 0.5, opacity: 0.4, fillOpacity: 0.2 },
+    iconCreateFunction: function(c) {
+        return L.divIcon({
+            html: `<div style="background:var(--blue); color:white; border-radius:50%; width:40px; height:40px; display:flex; align-items:center; justify-content:center; border:3px solid var(--gold); font-weight:bold; box-shadow:0 3px 6px rgba(0,0,0,0.2);">${c.getChildCount()}</div>`,
+            className: '', iconSize: [40, 40]
+        });
+    }
+});
+
+let tutorData = []; // Mảng chứa dữ liệu đã xử lý
+
+// 2. LẤY DỮ LIỆU TỪ LINK CSV GOOGLE SHEETS
+const CSV_URL = "https://docs.google.com/spreadsheets/d/e/2PACX-1vSlme3uuLIsQM0gadgkE3zRnviTSjXjQUaMEnlTd1qMNGemZZ0JuzGwsyhx0zn84RP_USkbKmGvDVAa/pub?gid=0&single=true&output=csv";
+
+Papa.parse(CSV_URL, {
+    download: true,
+    header: false,
+    skipEmptyLines: true,
+    complete: function(results) {
+        // results.data[0] là tiêu đề, bắt đầu lấy từ data[1]
+        tutorData = results.data.slice(1).map(row => ({
+            address: row[0] || "Địa chỉ chưa xác định",
+            lat: parseFloat(row[1]?.toString().replace(/,/g, ".")),
+            lng: parseFloat(row[2]?.toString().replace(/,/g, ".")),
+            subject: row[3] || "Tự do",
+            name: row[4] || "Gia sư TutorX"
+        })).filter(item => !isNaN(item.lat) && !isNaN(item.lng));
+
+        updateUI(); // Hiển thị dữ liệu ngay sau khi tải xong
+    }
+});
+
+// 3. HÀM CẬP NHẬT GIAO DIỆN (LỌC & HIỂN THỊ)
+function updateUI() {
+    const searchTerm = document.getElementById("searchInput").value.toLowerCase();
+    const filterSub = document.getElementById("subjectFilter").value;
+    const listEl = document.getElementById("candidate-list");
+    
+    listEl.innerHTML = ""; // Xóa danh sách cũ
+    cluster.clearLayers(); // Xóa marker cũ
+    let bounds = [];
+
+    tutorData.forEach(tutor => {
+        const matchesSearch = tutor.name.toLowerCase().includes(searchTerm) || tutor.address.toLowerCase().includes(searchTerm);
+        const matchesFilter = filterSub === "all" || tutor.subject.includes(filterSub);
+
+        if (matchesSearch && matchesFilter) {
+            // Hiển thị Card trong Sidebar
+            const card = document.createElement("div");
+            card.className = "tutor-card";
+            card.innerHTML = `
+                <h3>${tutor.name}</h3>
+                <p><strong>📍 Địa chỉ:</strong> ${tutor.address}</p>
+                <div class="subject-tag">📚 ${tutor.subject}</div>
+            `;
+            
+            // Click card -> Bay tới Marker
+            card.onclick = () => {
+                map.setView([tutor.lat, tutor.lng], 17, { animate: true });
+                L.popup().setLatLng([tutor.lat, tutor.lng])
+                    .setContent(`<div class="popup-info"><h4>${tutor.name}</h4><p>${tutor.address}</p></div>`)
+                    .openOn(map);
+            };
+            listEl.appendChild(card);
+
+            // Thêm Marker vào Bản đồ
+            const marker = L.marker([tutor.lat, tutor.lng], { icon: customIcon });
+            marker.bindPopup(`<b>${tutor.name}</b><br>${tutor.subject}<br>${tutor.address}`);
+            cluster.addLayer(marker);
+            bounds.push([tutor.lat, tutor.lng]);
+        }
+    });
+
+    map.addLayer(cluster);
+
+    // Tự động căn chỉnh màn hình để thấy hết gia sư (chỉ khi không tìm kiếm cụ thể)
+    if (bounds.length > 0 && searchTerm === "") {
+        map.fitBounds(bounds, { padding: [40, 40] });
+    }
+    
+    if (listEl.innerHTML === "") {
+        listEl.innerHTML = '<p style="text-align:center; color:#999; padding:20px;">Không tìm thấy kết quả phù hợp.</p>';
+    }
+}
+</script>
+
+</body>
+</html>
